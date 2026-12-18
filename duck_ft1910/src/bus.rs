@@ -402,6 +402,14 @@ impl Ft1910Io {
         );
     }
 
+    /// 扩展数据共享缓存句柄（逐颗电压/温度/负载）。
+    ///
+    /// robotd 总线打开后把这个句柄挂进自身状态，帧组装时直接锁读快照填入 `robot.state`
+    /// 订阅帧，无需再走落盘文件旁路；克隆的只是 `Arc`，共享同一块缓存。
+    pub fn ext_shared(&self) -> crate::ext::ExtShared {
+        self.ext.clone()
+    }
+
     /// 官方 `DynamixelIo::interpolate_to` 的飞特等价实现：从当前实际位置线性插值到
     /// `target`，分 `step` 步、每步阻塞写入。只被 `robotd init` 调用（开扭矩后、回 home
     /// 姿势前）；控制环从不调用它。

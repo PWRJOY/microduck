@@ -587,6 +587,11 @@ struct RobotState {
     /// run is still growing whenever the next sample lands.
     imu_stale_run: AtomicU64,
     imu_ready: AtomicBool,
+    /// FeeTech 后端逐颗扩展样本缓存句柄（仅 `ft1910` feature）。总线在
+    /// [`open_bus_waiting`] 打开后由它注入；帧组装时锁读快照填 `volts/temps_c/loads`。
+    /// 官方 Dynamixel / 仿真 / fake 后端没有这个句柄，字段在该 cfg 下不出现。
+    #[cfg(feature = "ft1910")]
+    ext: std::sync::Mutex<Option<duck_ft1910::ext::ExtShared>>,
     shutdown: AtomicBool,
     /// What `robot.flashlight` last asked for, as [`leds::Flashlight`] stores it.
     flashlight: AtomicU8,
@@ -744,6 +749,8 @@ impl RobotState {
             imu_stale_blocks: AtomicU64::new(0),
             imu_stale_run: AtomicU64::new(0),
             imu_ready: AtomicBool::new(false),
+            #[cfg(feature = "ft1910")]
+            ext: std::sync::Mutex::new(None),
             shutdown: AtomicBool::new(false),
             flashlight: AtomicU8::new(0),
             has_flashlight: leds::flashlight_fitted(),
@@ -781,6 +788,23 @@ impl RobotState {
             force_unhealthy,
             force_busy,
         }
+    }
+
+    /// 总线打开后挂上 FeeTech 扩展缓存句柄。重连拿到新后端时覆盖旧句柄。
+    #[cfg(feature = "ft1910")]
+    fn set_ext(&self, shared: duck_ft1910::ext::ExtShared) {
+        if let Ok(mut g) = self.ext.lock() {
+            *g = Some(shared);
+        }
+    }
+
+    /// 锁读一次扩展快照 `(volts, temps_c, loads)`；无句柄、还没打开总线时为 `None`。
+    #[cfg(feature = "ft1910")]
+    fn ext_snapshot(&self) -> Option<(Vec<f64>, Vec<f64>, Vec<f64>)> {
+        let g = self.ext.lock().ok()?;
+        let shared = g.as_ref()?;
+        let s = shared.lock().map(|x| *x).unwrap_or_default();
+        Some((s.volts.to_vec(), s.temps_c.to_vec(), s.loads.to_vec()))
     }
 
     fn health(&self) -> proto::HealthResult {
@@ -1392,6 +1416,8 @@ async fn open_bus_waiting(bus: &params::Bus, state: &RobotState) -> Option<BusIo
                     state.startup_bus_failures.store(0, Ordering::Relaxed);
                     state.startup_missing.store(Arc::new(Vec::new()));
                     state.startup_imu_missing.store(false, Ordering::Relaxed);
+                    #[cfg(feature = "ft1910")]
+                    state.set_ext(io.ext_shared());
                     return Some(io);
                 }
                 Some(false) => imu_missing = true,
@@ -3904,6 +3930,33 @@ async fn control_loop<T: RobotIo>(
         if state.state_tx.receiver_count() > 0
             && let Some(sensors) = sensors.as_ref()
         {
+            // 逐颗电压/温度/负载来自 FeeTech 后端的共享缓存，与电流同一道测量开关：
+            // 未开 `publish_velocity_and_load`、后端不提供测量，或句柄还没挂上时，三数组
+            // 留空——空是“未上报”，不是零负载，和 [`proto::RobotState::currents_ma`] 同口径。
+            let ext_measurements = if publish_measurements && safety.measures_load() {
+                #[cfg(feature = "ft1910")]
+                {
+                    state.ext_snapshot()
+                }
+                #[cfg(not(feature = "ft1910"))]
+                {
+                    None::<(Vec<f64>, Vec<f64>, Vec<f64>)>
+                }
+            } else {
+                None
+            };
+            let ext_volts = ext_measurements
+                .as_ref()
+                .map(|(v, _, _)| v.clone())
+                .unwrap_or_default();
+            let ext_temps = ext_measurements
+                .as_ref()
+                .map(|(_, t, _)| t.clone())
+                .unwrap_or_default();
+            let ext_loads = ext_measurements
+                .as_ref()
+                .map(|(_, _, l)| l.clone())
+                .unwrap_or_default();
             let _ = state.state_tx.send(proto::RobotState {
                 t: state.started.elapsed().as_secs_f64(),
                 movement: proto::MoveState {
@@ -3944,6 +3997,9 @@ async fn control_loop<T: RobotIo>(
                 } else {
                     Vec::new()
                 },
+                volts: ext_volts,
+                temps_c: ext_temps,
+                loads: ext_loads,
                 odom: proto::OdomState {
                     position: odometry.position(),
                     yaw: odometry.yaw(),

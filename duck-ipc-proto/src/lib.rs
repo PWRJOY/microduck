@@ -4015,6 +4015,22 @@ pub struct RobotState {
     /// empty is *not reported*, never zero load. (v36)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub currents_ma: Vec<f64>,
+    /// Per-joint bus voltage, V, indexed as [`JOINT_NAMES`]. FeeTech HD-1910 backend only:
+    /// the official Dynamixel state block has no per-joint voltage register, so the official
+    /// backend leaves this empty.
+    ///
+    /// Same `default` rule as [`Self::currents_ma`]: empty is *not reported*, never a block of
+    /// zeros. (v45)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volts: Vec<f64>,
+    /// Per-joint temperature, ℃, indexed as [`JOINT_NAMES`]. FeeTech backend only; empty otherwise.
+    /// (v45)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub temps_c: Vec<f64>,
+    /// Per-joint signed load, %, indexed as [`JOINT_NAMES`]. Positive = stall direction,
+    /// negative = reverse. FeeTech backend only; empty otherwise. (v45)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loads: Vec<f64>,
     /// Where contact odometry believes the robot is. `default` so a frame from
     /// a `robotd` predating the estimator still parses — zeros, like a robot
     /// that has not moved.
@@ -6552,6 +6568,9 @@ mod tests {
             targets: vec![0.0; 15],
             velocities: Vec::new(),
             currents_ma: Vec::new(),
+            volts: Vec::new(),
+            temps_c: Vec::new(),
+            loads: Vec::new(),
             odom: OdomState::default(),
             theremin: None,
             chorale: None,
